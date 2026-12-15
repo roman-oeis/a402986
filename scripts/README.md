@@ -5,5 +5,5 @@ g++ -O3 -march=native -fopenmp -DNDEBUG solver.cpp -o solver.exe
 ```
 
 ```bash
-solver 1 20
+solver 1 24
 ```
