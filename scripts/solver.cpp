@@ -19,6 +19,25 @@ static inline int ceil_div(int num, int den) {
     return (num >= 0) ? (num + den - 1) / den : (num / den);
 }
 
+// Upper bound on how many elements in the known right suffix {n-1-idx .. n-1} (strictly > k)
+// can be visible from k, given k's running max slope (cur_dy / cur_dx) up to idx.
+// Exact when mid_rem == 0 (idx == mid - 1).
+static inline int max_suffix_vis(const int8_t* seq, int n, int idx, int k, int cur_dy, int cur_dx) {
+    int j_start = (n - 1 - idx == idx) ? (idx - 1) : idx;
+    int cnt = 0;
+    for (int j = j_start; j >= 0; j--) {
+        int p = n - 1 - j;
+        int dy = (int)seq[j] - (int)seq[k];
+        int dx = p - k;
+        if (dy * cur_dx >= cur_dy * dx) {
+            cur_dy = dy;
+            cur_dx = dx;
+            cnt++;
+        }
+    }
+    return cnt;
+}
+
 // Deterministically mirrors seq[0..mid-1] into seq[mid..n-1] and verifies all visibility degrees
 static inline uint64_t check_palindrome_tail(const State& st) {
     int n = st.n;
@@ -77,6 +96,7 @@ uint64_t backtrack(State& st, int idx) {
     if (idx >= mid) return check_palindrome_tail(st);
 
     int rem = n - 1 - idx;
+    int mid_rem = std::max(0, n - 2 - 2 * idx);
     int lo = 2;
     int hi = n - 1;
     int active_prefix = 0;
@@ -167,7 +187,6 @@ uint64_t backtrack(State& st, int idx) {
         }
 
         if (v_cnt + 1 > hi) break;
-
         if (is_odd_center && val != 2 * v_cnt) continue;
 
         int self_need = val - v_cnt;
@@ -196,6 +215,35 @@ uint64_t backtrack(State& st, int idx) {
         }
 
         st.seq[idx] = (int8_t)val;
+
+        // Symmetric right-suffix lookahead pruning before touching state
+        if (mid_rem == 0 || need0_after > mid_rem) {
+            int max_r0 = max_suffix_vis(st.seq, n, idx, k0, val - st.seq[k0], 1);
+            if (mid_rem == 0 ? (need0_after != max_r0) : (need0_after > mid_rem + max_r0)) continue;
+        }
+
+        bool sym_ok = true;
+        for (int k = 0; k <= idx - 2; k++) {
+            int was_vis = (vis_mask >> k) & 1;
+            int need_after = (st.seq[k] - st.vis[k]) - was_vis;
+            if (mid_rem == 0 || need_after > mid_rem) {
+                int s_dy = was_vis ? (val - st.seq[k]) : st.m_dy[k];
+                int s_dx = was_vis ? (idx - k) : st.m_dx[k];
+                int max_rk = max_suffix_vis(st.seq, n, idx, k, s_dy, s_dx);
+                if (mid_rem == 0 ? (need_after != max_rk) : (need_after > mid_rem + max_rk)) {
+                    sym_ok = false;
+                    break;
+                }
+            }
+        }
+        if (!sym_ok) continue;
+
+        if (mid_rem == 0 || self_need > mid_rem) {
+            int init_dy = (mid_rem == 0) ? -1000 : (1 - val);
+            int max_r_self = max_suffix_vis(st.seq, n, idx, idx, init_dy, 1);
+            if (mid_rem == 0 ? (self_need != max_r_self) : (self_need > mid_rem + max_r_self)) continue;
+        }
+
         st.vis[idx] = (int8_t)v_cnt;
         st.vis[k0]++;
         st.m_dy[k0] = (int8_t)(val - st.seq[k0]);
@@ -233,9 +281,11 @@ uint64_t solve(int target_n) {
     if (target_n == 4) return 2;
 
     int mid = (target_n + 1) / 2;
-    int init_len = std::min(4, mid);  // Never pre-seed past mid (fixes n = 5, 6)
+    int init_len = std::min(4, mid);
+    int last_init = init_len - 1;
     int hi = target_n - 1;
     int rem = target_n - init_len;
+    int mid_rem = std::max(0, target_n - 2 - 2 * last_init);
     std::vector<State> tasks;
 
     for (int v0 = 1; v0 <= hi; v0++) {
@@ -265,7 +315,7 @@ uint64_t solve(int target_n) {
                                 st.vis[j]++;
                             }
                         }
-                        if (i < init_len - 1) {
+                        if (i < last_init) {
                             st.m_dy[i] = (int8_t)best_dy;
                             st.m_dx[i] = (int8_t)best_dx;
                         }
@@ -274,8 +324,17 @@ uint64_t solve(int target_n) {
                     bool ok = true;
                     for (int i = 0; i < init_len; i++) {
                         int need = st.seq[i] - st.vis[i];
-                        int min_need = (i == init_len - 1) ? 1 : 0;
+                        int min_need = (i == last_init) ? 1 : 0;
                         if (need < min_need || need > rem) { ok = false; break; }
+                        if (mid_rem == 0 || need > mid_rem) {
+                            int s_dy = (i == last_init) ? ((mid_rem == 0) ? -1000 : (1 - st.seq[i])) : st.m_dy[i];
+                            int s_dx = (i == last_init) ? 1 : st.m_dx[i];
+                            int max_r = max_suffix_vis(st.seq, target_n, last_init, i, s_dy, s_dx);
+                            if (mid_rem == 0 ? (need != max_r) : (need > mid_rem + max_r)) {
+                                ok = false;
+                                break;
+                            }
+                        }
                     }
                     if (ok) tasks.push_back(st);
                 }
